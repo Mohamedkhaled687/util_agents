@@ -1,0 +1,194 @@
+"""Markdown building blocks shared by both pages. Facts are always escaped; only vetted narrative is raw."""
+
+from __future__ import annotations
+
+import html
+import re
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
+
+from ..state import Revision
+
+NA = "n/a"
+DESIGN_DOC = "Investigation and Design"
+RECORD_DOC = "Final Implementation Record"
+_LEADING_BLOCK = re.compile(r"^(\s*)([#>|=]|-{3,})")
+_LEADING_NUMBER = re.compile(r"^(\s*\d+)(\.\s)")
+_BACKTICK_RUN = re.compile(r"`+")
+
+
+def ticket_title(jira_key: str) -> str:
+    """Per-ticket parent page, titled with the Jira key itself (e.g. `AFRP-123`); both documents are its children."""
+    return jira_key
+
+
+def design_title(jira_key: str) -> str:
+    return f"[{jira_key}] {DESIGN_DOC} (AFRP)"
+
+
+def record_title(jira_key: str) -> str:
+    return f"[{jira_key}] {RECORD_DOC} (AFRP)"
+
+
+@dataclass(frozen=True, slots=True)
+class Limits:
+    diff_lines: int
+    evidence_lines: int
+    test_rows: int
+    finding_detail: bool
+
+
+# Progressively smaller pages; budget.fit() walks these in order.
+LEVELS: tuple[Limits, ...] = (
+    Limits(diff_lines=150, evidence_lines=30, test_rows=50, finding_detail=True),
+    Limits(diff_lines=60, evidence_lines=30, test_rows=50, finding_detail=True),
+    Limits(diff_lines=0, evidence_lines=15, test_rows=25, finding_detail=True),
+    Limits(diff_lines=0, evidence_lines=0, test_rows=10, finding_detail=True),
+    Limits(diff_lines=0, evidence_lines=0, test_rows=0, finding_detail=False),
+)
+
+
+@dataclass(frozen=True, slots=True)
+class PageMeta:
+    jira_key: str
+    run_id: str
+    document: str
+    revision: int
+    published_at: str
+    afrp_version: str
+    jira_url: str = ""
+    base_branch: str = ""
+    target_sha: str = ""
+    revisions: tuple[Revision, ...] = ()
+    # Set by `mark_closed` when the run ended without a fix, so the page no longer reads as an active fix.
+    run_status: str = ""
+
+
+def esc(text: object) -> str:
+    """Escape a fact for inline use: no raw HTML, no accidental block syntax at line starts."""
+    escaped = html.escape(str(text), quote=False)
+    return "\n".join(
+        _LEADING_NUMBER.sub(r"\1\\\2", _LEADING_BLOCK.sub(r"\1\\\2", line)) for line in escaped.splitlines()
+    )
+
+
+def para(text: str) -> str:
+    return esc(text) if text and text.strip() else f"_{NA}_"
+
+
+def clip(text: str, limit: int) -> str:
+    text = " ".join(text.split())
+    return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+
+
+def code(text: str) -> str:
+    text = text.strip()
+    if not text:
+        return NA
+    ticks = "`" * (max((len(m) for m in _BACKTICK_RUN.findall(text)), default=0) + 1)
+    pad = " " if text.startswith("`") or text.endswith("`") else ""
+    return f"{ticks}{pad}{text}{pad}{ticks}"
+
+
+def link(label: str, url: str) -> str:
+    if not url or not url.startswith(("https://", "http://")):
+        return esc(label) if label else NA
+    safe_label = html.escape(" ".join(label.split()), quote=False).replace("[", "\\[").replace("]", "\\]")
+    safe_url = url.replace(" ", "%20").replace("(", "%28").replace(")", "%29")
+    return f"[{safe_label}]({safe_url})"
+
+
+def cell_md(markdown: str) -> str:
+    """Make prebuilt Markdown safe inside a table cell."""
+    flat = " ".join(markdown.split()).replace("|", "\\|")
+    return flat or NA
+
+
+def cell(text: object) -> str:
+    return cell_md(esc(text)) if str(text).strip() else NA
+
+
+def table(headers: Sequence[str], rows: Iterable[Sequence[str]]) -> str:
+    """`rows` must already be cell-safe (use cell()/cell_md())."""
+    lines = ["| " + " | ".join(headers) + " |", "|" + "|".join("---" for _ in headers) + "|"]
+    lines += ["| " + " | ".join(row) + " |" for row in rows]
+    return "\n".join(lines)
+
+
+def kv_table(rows: Iterable[tuple[str, str]], headers: tuple[str, str] = ("Item", "Value")) -> str:
+    return table(headers, [(cell(k), cell(v)) for k, v in rows])
+
+
+def bullets(items: Sequence[str], *, numbered: bool = False, empty: str = "None recorded.") -> str:
+    if not items:
+        return f"_{empty}_"
+    return "\n".join(f"{i}. {esc(item)}" if numbered else f"- {esc(item)}" for i, item in enumerate(items, 1))
+
+
+def fence(text: str, lang: str = "") -> str:
+    # The server stores code blocks as CDATA; a literal "]]>" would end the section early.
+    text = text.replace("]]>", "]]\u200b>")
+    longest = max((len(m) for m in _BACKTICK_RUN.findall(text)), default=0)
+    marker = "`" * max(3, longest + 1)
+    return f"{marker}{lang}\n{text.rstrip()}\n{marker}"
+
+
+def excerpt(text: str, max_lines: int, *, tail: bool = False) -> tuple[str, int, int]:
+    """Return (excerpt, shown, total) lines; `tail` keeps the end, where log failures usually are."""
+    lines = text.rstrip().splitlines()
+    shown = lines[-max_lines:] if tail else lines[:max_lines]
+    return "\n".join(shown), len(shown), len(lines)
+
+
+def document_control(meta: PageMeta) -> str:
+    notice = (
+        f"> Generated by AFRP for **{esc(meta.jira_key)}**. This page is maintained automatically; "
+        "manual edits are overwritten on the next publish."
+    )
+    rows = [
+        ("Jira key", link(meta.jira_key, meta.jira_url)),
+        ("Document", esc(meta.document)),
+        ("Run ID", code(meta.run_id)),
+        ("Revision", str(meta.revision)),
+        ("Base branch", code(meta.base_branch)),
+        ("Target SHA", code(meta.target_sha)),
+        ("Generated by", f"AFRP v{esc(meta.afrp_version)}"),
+        ("Last published", esc(meta.published_at)),
+    ]
+    if meta.run_status:
+        rows.insert(2, ("Run status", f"**{esc(meta.run_status)}**"))
+    return notice + "\n\n" + table(("Field", "Value"), [(k, cell_md(v)) for k, v in rows])
+
+
+def render_ticket(jira_key: str, jira_url: str, afrp_version: str) -> str:
+    """Body of the per-ticket parent page. Deterministic (no run id or timestamp), so it is rewritten only when it changes."""
+    notice = (
+        f"> Generated by AFRP for **{esc(jira_key)}**. This page groups the AFRP documents of the ticket and is "
+        "maintained automatically; manual edits are overwritten on the next publish."
+    )
+    rows = [("Jira key", link(jira_key, jira_url)), ("Generated by", f"AFRP v{esc(afrp_version)}")]
+    documents = bullets([design_title(jira_key), record_title(jira_key)])
+    parts = [
+        notice,
+        table(("Field", "Value"), [(k, cell_md(v)) for k, v in rows]),
+        "## Documents",
+        "The AFRP documents of this ticket are child pages of this page:",
+        documents,
+    ]
+    return "\n\n".join(parts) + "\n"
+
+
+def revision_history(meta: PageMeta) -> str:
+    rows = [(str(r["rev"]), cell(r["at"]), cell_md(code(r["run_id"])), cell(r["reason"])) for r in meta.revisions]
+    return "## Revision history\n\n" + table(("Rev", "Published (UTC)", "Run ID", "Reason"), rows)
+
+
+def owned_by_afrp(content: str, jira_key: str) -> bool:
+    """True when a page body carries our document-control marker for this Jira key."""
+    key = jira_key.lower()
+    lines = [line.lower() for line in content.splitlines()]
+    if any("generated by afrp for" in line and key in line for line in lines):
+        return True
+    has_key_row = any("jira key" in line and key in line for line in lines)
+    has_generator_row = any("generated by" in line and "afrp" in line for line in lines)
+    return has_key_row and has_generator_row
