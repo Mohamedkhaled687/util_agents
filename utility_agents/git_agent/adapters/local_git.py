@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 
 from ..core.errors import GitAgentError
 
-_SHA_RE = re.compile(r"[0-9a-fA-F]{7,40}")
+_SHA_RE = re.compile(r"[0-9a-fA-F]{7,}")
 _RUN_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 
 

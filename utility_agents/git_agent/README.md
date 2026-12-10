@@ -268,7 +268,7 @@ Every node is **idempotent**. A node that finds its work already done returns `{
 flowchart TD
     A([AgentState: run_id, repo_url, base_branch, target_sha]) --> B{git_state.status<br/>== NOT_INITIALIZED?}
     B -- no --> Z0(["return {} - already prepared"])
-    B -- yes --> C{base_branch valid ref name?<br/>run_id safe? target_sha hex 7-40?}
+    B -- yes --> C{base_branch valid ref name?<br/>run_id safe? target_sha hex, at least 7 characters?}
     C -- no --> F1[FAILED: INVALID_REQUEST]
     C -- yes --> D{runs/run_id/.git exists?}
     D -- yes: resumed run --> E[git rev-parse HEAD<br/>git rev-parse target_sha^commit]
@@ -289,7 +289,8 @@ flowchart TD
 1. **Validation.**
    - `base_branch` must be a sane ref name: no leading `-` / `/` / `.`, no `..` or `//`, no trailing `/` / `.` / `.lock`.
    - `run_id` must be a safe directory name.
-   - `target_sha` must be a 7–40 character hex SHA.
+   - `target_sha` must be a hexadecimal object ID of at least 7 characters.
++     Git must be able to resolve it to a commit in the cloned repository.
 2. **Clone.**
    - Run `git clone --no-checkout -- <repo_url> <root>/runs/<run_id>`.
    - The clone has full history on purpose; the drift guard in Hook 2 needs to diff `target_sha` against the current base head.
